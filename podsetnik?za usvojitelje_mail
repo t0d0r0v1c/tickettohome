@@ -1,0 +1,109 @@
+//podsetnik za usvojitelje da urade upload
+/**
+ * Schedule post-adoption reminder when category "usvojeni" is assigned.
+ */
+add_action('set_object_terms', function($object_id, $terms, $tt_ids, $taxonomy, $append, $old_tt_ids) {
+    // samo za listinge i samo za ovu taksonomiju
+    if ($taxonomy !== 'job_listing_category') return;
+    if (get_post_type($object_id) !== 'job_listing') return;
+
+    // uzmi slugove NOVIH termina
+    $new_slugs = [];
+    $new_terms = wp_get_post_terms($object_id, 'job_listing_category', ['fields' => 'slugs']);
+    if (!is_wp_error($new_terms) && is_array($new_terms)) {
+        $new_slugs = $new_terms;
+    }
+
+    // uzmi slugove STARIH termina (pre promene)
+    $old_slugs = [];
+    if (!empty($old_tt_ids) && is_array($old_tt_ids)) {
+        $old_terms = get_terms([
+            'taxonomy' => 'job_listing_category',
+            'include'  => $old_tt_ids,
+            'fields'   => 'slugs',
+            'hide_empty' => false,
+        ]);
+        if (!is_wp_error($old_terms) && is_array($old_terms)) {
+            $old_slugs = $old_terms;
+        }
+    }
+
+    $is_now_adopted  = in_array('usvojeni', $new_slugs, true);
+    $was_adopted_old = in_array('usvojeni', $old_slugs, true);
+
+    // zakazujemo samo kad je "usvojeni" NOVO dodeljen
+    if ($is_now_adopted && !$was_adopted_old) {
+
+        // anti-dupe: ako je već zakazano ili poslato, ne zakazuj ponovo
+        if (get_post_meta($object_id, '_owt_post_adoption_reminder_scheduled', true)) return;
+        if (get_post_meta($object_id, '_owt_post_adoption_reminder_sent', true)) return;
+
+        update_post_meta($object_id, '_owt_adopted_at', time());
+        update_post_meta($object_id, '_owt_post_adoption_reminder_scheduled', 1);
+
+        // zakaži email za 60 sekundi
+        wp_schedule_single_event(time() + 60, 'owt_post_adoption_reminder', [$object_id]);
+    }
+}, 10, 6);
+
+
+
+
+
+add_action('owt_post_adoption_reminder', function($post_id) {
+    $post = get_post($post_id);
+    if (!$post || $post->post_type !== 'job_listing') return;
+
+    // da li je i dalje usvojeni?
+    $slugs = wp_get_post_terms($post_id, 'job_listing_category', ['fields' => 'slugs']);
+    if (is_wp_error($slugs) || !in_array('usvojeni', (array) $slugs, true)) {
+        // ako nije više usvojeni, odustani
+        delete_post_meta($post_id, '_owt_post_adoption_reminder_scheduled');
+        return;
+    }
+
+    // da ne šaljemo duplo
+    if (get_post_meta($post_id, '_owt_post_adoption_reminder_sent', true)) return;
+
+    $user = get_userdata((int) $post->post_author);
+    if (!$user || empty($user->user_email)) return;
+
+    $listing_title = get_the_title($post_id);
+    $edit_url = site_url('/moj-nalog/my-listings/?action=edit&job_id=' . $post_id);
+
+    $subject = "🧡 Nakon usvajanja: molimo vas za kratko ažuriranje / Post-adoption update reminder";
+
+    $message = "
+        <p><strong>Nakon usvajanja – podsetnik</strong></p>
+        <p>Poštovani {$user->display_name},</p>
+        <p>Hvala vam što ste udomili <strong>{$listing_title}</strong>! 💛</p>
+        <p>Molimo vas da u sekciji <strong>„Nakon usvajanja“</strong> dodate kratko ažuriranje i fotografiju/e, kako bismo održali transparentnost procesa.</p>
+        <p><a href='{$edit_url}'>Otvorite profil i dodajte ažuriranje</a></p>
+
+        <hr>
+
+        <p><strong>Post-adoption reminder</strong></p>
+        <p>Dear {$user->display_name},</p>
+        <p>Thank you for adopting <strong>{$listing_title}</strong>! 💛</p>
+        <p>Please add a short update and one or more photos in the <strong>“After adoption”</strong> section to keep the process transparent.</p>
+        <p><a href='{$edit_url}'>Open the profile and add an update</a></p>
+
+        <hr style='border: none; border-top: 1px solid #ccc; margin: 30px 0;'>
+        <div style='text-align: left; font-size: 13px; color: #777;'>
+            Ticket to Home<br>
+            <img src='https://tickettohome.international/wp-content/uploads/2025/04/tickettohome-logo.png' alt='Ticket to Home' style='max-width: 214px; margin: 10px 0;'><br>
+            <a href='" . esc_url(site_url()) . "' style='color: #999;'>" . esc_html(site_url()) . "</a>
+        </div>
+    ";
+
+    $headers = ['Content-Type: text/html; charset=UTF-8'];
+
+    $sent = wp_mail($user->user_email, $subject, $message, $headers);
+
+    if ($sent) {
+        update_post_meta($post_id, '_owt_post_adoption_reminder_sent', time());
+        delete_post_meta($post_id, '_owt_post_adoption_reminder_scheduled');
+    }
+});
+
+
